@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"compress/flate"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -44,12 +47,17 @@ func DecompressBinary(data []byte) ([]byte, error) {
 	return io.ReadAll(r)
 }
 
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 // SaveBinary compresses data and stores it in DBHistory, deduplicating by SHA-256.
 func SaveBinary(db *gorm.DB, data []byte) (string, error) {
 	if db == nil {
 		return "", fmt.Errorf("database is nil")
 	}
-	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	hash := sha256Hex(data)
 	var existing DBHistory
 	if err := db.Where("sha256 = ? AND size = ?", hash, len(data)).First(&existing).Error; err == nil {
 		return existing.HistoryULID, nil
@@ -78,14 +86,14 @@ func LoadBinary(db *gorm.DB, historyULID string) ([]byte, error) {
 		return nil, fmt.Errorf("history ULID is empty")
 	}
 	var history DBHistory
-	if err := db.Where(&DBHistory{HistoryULID: historyULID}).First(&history).Error; err != nil {
+	if err := db.Where("history_ulid = ?", historyULID).Take(&history).Error; err != nil {
 		return nil, err
 	}
 	data, err := DecompressBinary(history.Content)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) != history.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != history.SHA256 {
+	if int64(len(data)) != history.Size || sha256Hex(data) != history.SHA256 {
 		return nil, fmt.Errorf("stored binary data integrity check failed")
 	}
 	return data, nil
@@ -122,6 +130,7 @@ func OpenSQLite(name string) (*gorm.DB, error) {
 		return nil, err
 	}
 
+	// A single connection keeps the PRAGMAs below in effect for every query.
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 
@@ -133,6 +142,21 @@ func OpenSQLite(name string) (*gorm.DB, error) {
 	if err := db.Exec("PRAGMA foreign_keys = ON").Error; err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("failed to enable foreign keys: %w", err)
+	}
+
+	// Performance settings. A failure here only costs speed, so it is logged
+	// instead of aborting startup.
+	for _, pragma := range []string{
+		"PRAGMA journal_mode = WAL",   // avoid an fsync of the rollback journal per write
+		"PRAGMA synchronous = NORMAL", // safe with WAL, far fewer fsyncs
+		"PRAGMA temp_store = MEMORY",
+		"PRAGMA cache_size = -65536",   // about 64 MB page cache
+		"PRAGMA mmap_size = 268435456", // 256 MB memory-mapped reads
+		"PRAGMA busy_timeout = 5000",
+	} {
+		if err := db.Exec(pragma).Error; err != nil {
+			log.Printf("sqlite %q failed: %v", pragma, err)
+		}
 	}
 
 	return db, nil
@@ -179,6 +203,8 @@ func InitDB(name string) (*gorm.DB, error) {
 // The cache is updated in place instead of being cleared and rebuilt:
 //   - rows that still exist keep their ULIDs, so tags and history attached to
 //     them survive a refresh;
+//   - rows whose metadata did not change are not written at all;
+//   - new rows are inserted in batches;
 //   - files that disappeared are soft-deleted (and restored if they come back);
 //   - folders that disappeared are removed together with their links;
 //   - only rows located below the scanned root are ever touched.
@@ -201,6 +227,8 @@ type folderFileLink struct {
 	fileULID   string
 }
 
+const insertBatchSize = 200
+
 func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 	rootPath := filepath.Clean(root.Path)
 	rootPrefix := rootPath
@@ -212,7 +240,7 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 		return p == rootPath || strings.HasPrefix(p, rootPrefix)
 	}
 
-	existingFolders, err := findAllInBatches[DBFolder](tx, "path ASC, id ASC", nil)
+	existingFolders, err := findAllInBatches[DBFolder](tx, func(r *DBFolder) uint { return r.ID }, nil)
 	if err != nil {
 		return fmt.Errorf("failed to load cached folders: %w", err)
 	}
@@ -222,7 +250,7 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 	}
 
 	// Unscoped: soft-deleted files still occupy their unique path.
-	existingFiles, err := findAllInBatches[DBFile](tx.Unscoped(), "path ASC, id ASC", nil)
+	existingFiles, err := findAllInBatches[DBFile](tx.Unscoped(), func(r *DBFile) uint { return r.ID }, nil)
 	if err != nil {
 		return fmt.Errorf("failed to load cached files: %w", err)
 	}
@@ -231,7 +259,7 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 		filesByPath[existingFiles[i].Path] = &existingFiles[i]
 	}
 
-	existingLinks, err := findAllInBatches[FileGroup](tx, "id ASC", nil)
+	existingLinks, err := findAllInBatches[FileGroup](tx, func(r *FileGroup) uint { return r.ID }, nil)
 	if err != nil {
 		return fmt.Errorf("failed to load cached folder links: %w", err)
 	}
@@ -240,32 +268,43 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 	seenFiles := make(map[string]bool)
 	wanted := make(map[folderFileLink]bool)
 
+	var newFolders []*DBFolder
+	var newFiles []*DBFile
+
 	var walk func(f *file.FolderInfo) error
 	walk = func(f *file.FolderInfo) error {
 		modTime := time.Now()
 		if folderInfo, err := os.Stat(f.Path); err == nil {
 			modTime = folderInfo.ModTime()
 		}
+		parentPath := filepath.Dir(f.Path)
 
 		dbFolder, ok := foldersByPath[f.Path]
 		if ok {
-			dbFolder.Name = f.Name
-			dbFolder.ParentPath = filepath.Dir(f.Path)
-			dbFolder.ModTime = modTime
-			if err := tx.Omit(clause.Associations).Save(dbFolder).Error; err != nil {
-				return fmt.Errorf("failed to update folder %s: %w", f.Path, err)
+			// The scanned root is always written so that its UpdatedAt marks
+			// the most recently refreshed root (see GetDesktopFiles). Other
+			// folders are written only when something changed.
+			changed := f == root ||
+				dbFolder.Name != f.Name ||
+				dbFolder.ParentPath != parentPath ||
+				!dbFolder.ModTime.Equal(modTime)
+			if changed {
+				dbFolder.Name = f.Name
+				dbFolder.ParentPath = parentPath
+				dbFolder.ModTime = modTime
+				if err := tx.Omit(clause.Associations).Save(dbFolder).Error; err != nil {
+					return fmt.Errorf("failed to update folder %s: %w", f.Path, err)
+				}
 			}
 		} else {
 			dbFolder = &DBFolder{
 				Path:       f.Path,
 				Name:       f.Name,
 				FolderULID: ulid.Make().String(),
-				ParentPath: filepath.Dir(f.Path),
+				ParentPath: parentPath,
 				ModTime:    modTime,
 			}
-			if err := tx.Omit(clause.Associations).Create(dbFolder).Error; err != nil {
-				return fmt.Errorf("failed to save folder %s: %w", f.Path, err)
-			}
+			newFolders = append(newFolders, dbFolder)
 			foldersByPath[f.Path] = dbFolder
 		}
 		seenFolders[f.Path] = true
@@ -282,15 +321,23 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 
 			dbFile, ok := filesByPath[fi.Path]
 			if ok {
-				dbFile.FileName = fi.Name
-				dbFile.Size = fi.Size
-				dbFile.BaseName = fi.BaseName
-				dbFile.Extension = fi.Extension
-				dbFile.ModTime = fileModTime
-				// Restore the file if it had been soft-deleted earlier.
-				dbFile.DeletedAt = gorm.DeletedAt{}
-				if err := tx.Unscoped().Omit(clause.Associations).Save(dbFile).Error; err != nil {
-					return fmt.Errorf("failed to update file %s: %w", fi.Path, err)
+				unchanged := !dbFile.DeletedAt.Valid &&
+					dbFile.FileName == fi.Name &&
+					dbFile.Size == fi.Size &&
+					dbFile.BaseName == fi.BaseName &&
+					dbFile.Extension == fi.Extension &&
+					dbFile.ModTime.Equal(fileModTime)
+				if !unchanged {
+					dbFile.FileName = fi.Name
+					dbFile.Size = fi.Size
+					dbFile.BaseName = fi.BaseName
+					dbFile.Extension = fi.Extension
+					dbFile.ModTime = fileModTime
+					// Restore the file if it had been soft-deleted earlier.
+					dbFile.DeletedAt = gorm.DeletedAt{}
+					if err := tx.Unscoped().Omit(clause.Associations).Save(dbFile).Error; err != nil {
+						return fmt.Errorf("failed to update file %s: %w", fi.Path, err)
+					}
 				}
 			} else {
 				dbFile = &DBFile{
@@ -302,9 +349,7 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 					ModTime:   fileModTime,
 					FileULID:  ulid.Make().String(),
 				}
-				if err := tx.Omit(clause.Associations).Create(dbFile).Error; err != nil {
-					return fmt.Errorf("failed to save file %s: %w", fi.Path, err)
-				}
+				newFiles = append(newFiles, dbFile)
 				filesByPath[fi.Path] = dbFile
 			}
 			seenFiles[fi.Path] = true
@@ -322,6 +367,18 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 
 	if err := walk(root); err != nil {
 		return err
+	}
+
+	// New rows are inserted in batches instead of one statement per row.
+	if len(newFolders) > 0 {
+		if err := tx.Omit(clause.Associations).CreateInBatches(newFolders, insertBatchSize).Error; err != nil {
+			return fmt.Errorf("failed to save folders: %w", err)
+		}
+	}
+	if len(newFiles) > 0 {
+		if err := tx.Omit(clause.Associations).CreateInBatches(newFiles, insertBatchSize).Error; err != nil {
+			return fmt.Errorf("failed to save files: %w", err)
+		}
 	}
 
 	// Folder <-> file links: keep wanted ones, drop stale and duplicate links
@@ -381,7 +438,7 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 		}
 	}
 	if len(newLinks) > 0 {
-		if err := tx.CreateInBatches(&newLinks, 200).Error; err != nil {
+		if err := tx.CreateInBatches(&newLinks, insertBatchSize).Error; err != nil {
 			return fmt.Errorf("failed to link files to folders: %w", err)
 		}
 	}
@@ -431,8 +488,13 @@ func updateDesktopReadProgress(progress DesktopReadProgress) {
 	desktopReadProgressState.Unlock()
 }
 
-// findAllInBatches retrieves all rows in fixed-size batches.
-func findAllInBatches[T any](db *gorm.DB, order string, onBatch func(int)) ([]T, error) {
+// findAllInBatches retrieves all rows in fixed-size batches, ordered by
+// primary key.
+//
+// It pages with "id > lastID" (keyset pagination) instead of OFFSET, so every
+// batch costs the same no matter how far into the table it is. Callers that
+// need another order sort the result in memory.
+func findAllInBatches[T any](db *gorm.DB, idOf func(*T) uint, onBatch func(int)) ([]T, error) {
 	if db == nil {
 		return nil, fmt.Errorf("database is nil")
 	}
@@ -443,13 +505,14 @@ func findAllInBatches[T any](db *gorm.DB, order string, onBatch func(int)) ([]T,
 	// from accumulating across batches.
 	query := db.Session(&gorm.Session{})
 
-	for offset := 0; ; offset += databaseReadBatchSize {
+	var lastID uint
+	for {
 		var batch []T
 
 		err := query.
-			Order(order).
+			Where("id > ?", lastID).
+			Order("id ASC").
 			Limit(databaseReadBatchSize).
-			Offset(offset).
 			Find(&batch).Error
 		if err != nil {
 			return nil, err
@@ -464,12 +527,18 @@ func findAllInBatches[T any](db *gorm.DB, order string, onBatch func(int)) ([]T,
 		if len(batch) < databaseReadBatchSize {
 			return all, nil
 		}
+		lastID = idOf(&batch[len(batch)-1])
 	}
 }
 
-// GetAllFiles retrieves all files in batches of 500.
+// GetAllFiles retrieves all files, ordered by path.
 func GetAllFiles(db *gorm.DB) ([]DBFile, error) {
-	return findAllInBatches[DBFile](db, "path ASC", nil)
+	files, err := findAllInBatches[DBFile](db, func(r *DBFile) uint { return r.ID }, nil)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, nil
 }
 
 // GetDesktopFiles retrieves the cached desktop tree.
@@ -510,18 +579,20 @@ func GetDesktopFiles(db *gorm.DB) (*file.FolderInfo, error) {
 		})
 	}
 
-	folders, err := findAllInBatches[DBFolder](db, "path ASC", onBatch)
+	folders, err := findAllInBatches[DBFolder](db, func(r *DBFolder) uint { return r.ID }, onBatch)
 	if err != nil {
 		return nil, err
 	}
 	if len(folders) == 0 {
 		return nil, nil
 	}
+	sort.Slice(folders, func(i, j int) bool { return folders[i].Path < folders[j].Path })
 
-	files, err := findAllInBatches[DBFile](db, "path ASC", onBatch)
+	files, err := findAllInBatches[DBFile](db, func(r *DBFile) uint { return r.ID }, onBatch)
 	if err != nil {
 		return nil, err
 	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 
 	byPath := make(map[string]*DBFolder, len(folders))
 	for i := range folders {

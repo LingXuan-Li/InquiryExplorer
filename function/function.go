@@ -20,6 +20,9 @@ import (
 type App struct {
 	AccountManager *account.Manager
 	DB             *gorm.DB
+	// Desktop keeps the desktop tree in memory. When nil, GetDesktopInfo
+	// falls back to reading SQLite on every call.
+	Desktop *DesktopCache
 }
 
 // Functions exposed to JavaScript.
@@ -70,8 +73,32 @@ func (a *App) StoreFileBinary(path string) (string, error) {
 	return database.SaveBinary(a.DB, data)
 }
 
+// GetDesktopInfo returns the desktop tree.
+//
+// With the in-memory cache the cached tree is returned immediately and a
+// rescan runs in the background; the database is updated only when something
+// changed. Pass true to force a rescan and wait for it.
 func (a *App) GetDesktopInfo(forceRefresh ...bool) (*file.FolderInfo, error) {
-	if len(forceRefresh) > 0 && forceRefresh[0] {
+	force := len(forceRefresh) > 0 && forceRefresh[0]
+	if a.Desktop != nil {
+		return a.Desktop.Get(force)
+	}
+	return a.getDesktopInfoUncached(force)
+}
+
+// GetDesktopVersion returns a number that increases whenever the desktop
+// tree changes in the background. Poll it and call GetDesktopInfo again when
+// the value differs from the one seen last.
+func (a *App) GetDesktopVersion() int64 {
+	if a.Desktop == nil {
+		return 0
+	}
+	return a.Desktop.Version()
+}
+
+// getDesktopInfoUncached is the original behavior without the memory cache.
+func (a *App) getDesktopInfoUncached(forceRefresh bool) (*file.FolderInfo, error) {
+	if forceRefresh {
 		folder, err := file.GetDesktopInfo()
 		if err != nil {
 			return nil, err
@@ -81,6 +108,7 @@ func (a *App) GetDesktopInfo(forceRefresh ...bool) (*file.FolderInfo, error) {
 		}
 		return folder, nil
 	}
+
 	// DBからキャッシュを取得
 	cached, err := database.GetDesktopFiles(a.DB)
 	if err != nil {
@@ -114,7 +142,31 @@ type DesktopProgress struct {
 	Phase     string `json:"phase"`
 }
 
+// GetDesktopScanProgress reports progress that a waiting caller can see.
+// Background refreshes are not reported, so the loading display does not
+// appear while the cached tree is already on screen.
 func (a *App) GetDesktopScanProgress() DesktopProgress {
+	if a.Desktop != nil {
+		if !a.Desktop.Ready() {
+			read := database.GetDesktopReadProgress()
+			return DesktopProgress{
+				Loading: true, Percent: read.Percent, Retrieved: read.Retrieved,
+				Total: read.Total, Phase: "records",
+			}
+		}
+		if !a.Desktop.ForegroundScanning() {
+			return DesktopProgress{}
+		}
+		scan := file.GetDesktopScanProgress()
+		if scan.Loading {
+			return DesktopProgress{
+				Loading: true, Percent: scan.Percent, Scanned: scan.Scanned,
+				Total: scan.Total, Phase: "files",
+			}
+		}
+		return DesktopProgress{}
+	}
+
 	read := database.GetDesktopReadProgress()
 	if read.Loading {
 		return DesktopProgress{

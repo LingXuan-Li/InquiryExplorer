@@ -42,6 +42,7 @@ type appResources struct {
 	indexHTML      []byte
 	accountManager *account.Manager
 	db             *gorm.DB
+	desktop        *function.DesktopCache
 }
 
 func main() {
@@ -179,6 +180,13 @@ func initialize(ctx context.Context) (*appResources, error) {
 			res.db = db
 			return nil
 		}},
+		{"Starting desktop cache", func() error {
+			// Load the cached desktop tree and rescan for differences in the
+			// background while the window is being created.
+			res.desktop = function.NewDesktopCache(res.db)
+			res.desktop.Start()
+			return nil
+		}},
 	}
 
 	for _, step := range steps {
@@ -198,11 +206,19 @@ func initialize(ctx context.Context) (*appResources, error) {
 
 // runMainWindow creates and runs the main window. It must be called on the main thread.
 func runMainWindow(res *appResources) error {
+	// Deferred calls run last-in first-out: the cache is stopped before the
+	// database it uses is closed.
 	defer func() {
 		if err := database.CloseDB(res.db); err != nil {
 			log.Println("Database close error:", err)
 		}
 	}()
+	defer func() {
+		if res.desktop != nil {
+			res.desktop.Stop()
+		}
+	}()
+
 	w, err := glaze.NewWithOptions(glaze.Options{
 		Debug: true,
 
@@ -222,6 +238,7 @@ func runMainWindow(res *appResources) error {
 	app := &function.App{
 		AccountManager: res.accountManager,
 		DB:             res.db,
+		Desktop:        res.desktop,
 	}
 
 	bound, err := glaze.BindMethods(w, "app", app)
