@@ -86,7 +86,7 @@ func LoadBinary(db *gorm.DB, historyULID string) ([]byte, error) {
 		return nil, fmt.Errorf("history ULID is empty")
 	}
 	var history DBHistory
-	if err := db.Where("history_ulid = ?", historyULID).Take(&history).Error; err != nil {
+	if err := db.Where(&DBHistory{HistoryULID: historyULID}).Take(&history).Error; err != nil {
 		return nil, err
 	}
 	data, err := DecompressBinary(history.Content)
