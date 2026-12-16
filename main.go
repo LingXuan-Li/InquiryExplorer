@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"embed"
 	"errors"
 	"fmt"
 	"html/template"
@@ -26,6 +27,9 @@ import (
 	"github.com/joho/godotenv"
 	"gorm.io/gorm"
 )
+
+//go:embed setup/templates/index.html setup/templates/pages/settings.html setup/templates/pages/pc.html
+var embeddedTemplates embed.FS
 
 func init() {
 	// The GUI must stay on the main thread, especially on macOS.
@@ -143,7 +147,7 @@ func initialize(ctx context.Context) (*appResources, error) {
 			log.Println("Template root:", root)
 
 			// Parse index.html as a Go template.
-			tmpl, err := template.ParseFiles(filepath.Join(root, "index.html"))
+			tmpl, err := template.ParseFS(embeddedTemplates, "setup/templates/index.html")
 			if err != nil {
 				return err
 			}
@@ -273,6 +277,28 @@ func newSchemeHandler(root string, indexHTML []byte) glaze.SchemeHandler {
 		if relativePath == "index.html" {
 			return &glaze.SchemeResponse{
 				Body:     indexHTML,
+				MIMEType: "text/html; charset=utf-8",
+			}
+		}
+		if relativePath == filepath.Join("pages", "settings.html") {
+			data, err := embeddedTemplates.ReadFile("setup/templates/pages/settings.html")
+			if err != nil {
+				log.Printf("Failed to read embedded settings page: %v", err)
+				return nil
+			}
+			return &glaze.SchemeResponse{
+				Body:     data,
+				MIMEType: "text/html; charset=utf-8",
+			}
+		}
+		if relativePath == filepath.Join("pages", "pc.html") {
+			data, err := embeddedTemplates.ReadFile("setup/templates/pages/pc.html")
+			if err != nil {
+				log.Printf("Failed to read embedded PC information page: %v", err)
+				return nil
+			}
+			return &glaze.SchemeResponse{
+				Body:     data,
 				MIMEType: "text/html; charset=utf-8",
 			}
 		}

@@ -164,34 +164,35 @@
 				margin: 0;
 				padding: 0;
 				list-style: none;
-				border-bottom: 5px solid var(--third-color);
+				border-bottom: 1px solid var(--border);
 				font-size: inherit;
 				max-width: none;
 			}
 
 			.tabview-nav li {
-				margin: 0 0.3em 0 0;
+				margin: 0;
 			}
 
 			.tabview-nav a {
 				display: block;
-				padding: 0.4em 0.9em;
+				padding: 0.55em 0.9em 0.45em;
 				cursor: pointer;
-				background: var(--blockquote-code-color);
-				color: var(--text-color);
+				background: transparent;
+				color: var(--muted);
 				text-decoration: none;
-				border: 1px solid var(--blockquote-code-border-color);
-				border-bottom: 0;
-				border-radius: 4px 4px 0 0;
+				border: 0;
+				border-bottom: 3px solid transparent;
+				border-radius: 0;
 			}
 
 			.tabview-nav a:hover {
-				background: var(--blockquote-code-border-color);
+				color: var(--primary-dark);
 			}
 
 			.tabview-nav li.selected a {
-				background: var(--third-color);
-				color: var(--background-color);
+				background: transparent;
+				border-bottom-color: var(--primary);
+				color: var(--primary-dark);
 				font-weight: bold;
 			}
 
@@ -208,6 +209,38 @@
 
 			.tabview-content > div.active {
 				display: block;
+			}
+
+			.scan-progress {
+				margin-bottom: 12px;
+				padding: 12px 14px;
+				border: 1px solid var(--border);
+				border-radius: var(--radius-sm);
+				background: var(--surface);
+			}
+
+			.scan-progress-heading {
+				display: flex;
+				justify-content: space-between;
+				gap: 12px;
+				margin-bottom: 7px;
+				color: var(--muted);
+				font-size: 12px;
+			}
+
+			.scan-progress-track {
+				height: 8px;
+				border-radius: 5px;
+				background: var(--border);
+				overflow: hidden;
+			}
+
+			.scan-progress-fill {
+				width: 0;
+				height: 100%;
+				border-radius: inherit;
+				background: var(--primary);
+				transition: width 0.2s ease;
 			}
 		</style>
 	</head>
@@ -242,6 +275,34 @@
 						<h1>Minimization</h1>
 					</div>
 					<div id="desktop">
+						<div
+							id="scanProgress"
+							class="scan-progress"
+							role="status"
+							aria-live="polite"
+							style="display: none"
+						>
+							<div class="scan-progress-heading">
+								<span id="scanProgressLabel"
+									>Loading files…</span
+								>
+								<span id="scanProgressPercent">0%</span>
+							</div>
+							<div
+								class="scan-progress-track"
+								role="progressbar"
+								aria-label="File loading progress"
+								aria-valuemin="0"
+								aria-valuemax="100"
+								aria-valuenow="0"
+								id="scanProgressBar"
+							>
+								<div
+									id="scanProgressFill"
+									class="scan-progress-fill"
+								></div>
+							</div>
+						</div>
 						<div id="file-tree"></div>
 						<div id="lastUpdate" class="refresh-info"></div>
 					</div>
@@ -269,6 +330,9 @@
 						const target = document.getElementById(targetId);
 
 						if (!target) return;
+						if (targetId === "desktop") {
+							window.notifyDesktopTabOpened?.();
+						}
 
 						// Deselect all tabs
 						document
@@ -325,6 +389,113 @@
 					element.style.display = "none";
 					element.textContent = "";
 				}
+
+				let progressHideTimer = 0;
+				let scanRequestActive = false;
+				let lastScanProgress = null;
+
+				function renderScanProgress(progress) {
+					const panel = document.getElementById("scanProgress");
+					if (!panel) return;
+					const percent = Math.max(
+						0,
+						Math.min(100, Number(progress.percent) || 0),
+					);
+					panel.style.display = "block";
+					document.getElementById("scanProgressLabel").textContent =
+						progress.phase === "records"
+							? `Retrieving records · ${progress.retrieved.toLocaleString()} / ${progress.total.toLocaleString()}`
+							: progress.total > 0
+								? `Loading files · ${progress.scanned.toLocaleString()} / ${progress.total.toLocaleString()}`
+								: "Preparing file scan…";
+					document.getElementById("scanProgressPercent").textContent =
+						percent + "%";
+					document.getElementById("scanProgressFill").style.width =
+						percent + "%";
+					document
+						.getElementById("scanProgressBar")
+						.setAttribute("aria-valuenow", String(percent));
+				}
+
+				async function withScanProgress(request) {
+					let shown = false;
+					let checking = false;
+					let timer = 0;
+					scanRequestActive = true;
+					lastScanProgress = null;
+					window.clearTimeout(progressHideTimer);
+
+					const poll = async () => {
+						if (
+							checking ||
+							typeof window.app_get_desktop_scan_progress !==
+								"function"
+						)
+							return;
+						checking = true;
+						try {
+							const progress =
+								await window.app_get_desktop_scan_progress();
+							if (progress?.loading) {
+								shown = true;
+								lastScanProgress = progress;
+								renderScanProgress(progress);
+							}
+						} catch (error) {
+							console.warn(
+								"Could not read desktop scan progress:",
+								error,
+							);
+						} finally {
+							checking = false;
+						}
+					};
+
+					poll();
+					timer = window.setInterval(poll, 150);
+					try {
+						return await request;
+					} finally {
+						window.clearInterval(timer);
+						scanRequestActive = false;
+						if (shown) {
+							renderScanProgress({
+								percent: 100,
+								scanned: 0,
+								total: 0,
+							});
+							document.getElementById(
+								"scanProgressLabel",
+							).textContent = "Files loaded";
+							progressHideTimer = window.setTimeout(() => {
+								const panel =
+									document.getElementById("scanProgress");
+								if (panel) panel.style.display = "none";
+							}, 700);
+						}
+					}
+				}
+
+				window.notifyDesktopTabOpened = function () {
+					window.clearTimeout(progressHideTimer);
+					if (scanRequestActive) {
+						renderScanProgress(
+							lastScanProgress || {
+								percent: 0,
+								scanned: 0,
+								total: 0,
+							},
+						);
+						return;
+					}
+					renderScanProgress({ percent: 100, scanned: 0, total: 0 });
+					document.getElementById("scanProgressLabel").textContent =
+						"Desktop data ready";
+					progressHideTimer = window.setTimeout(() => {
+						const panel = document.getElementById("scanProgress");
+						if (panel) panel.style.display = "none";
+					}, 700);
+				};
 
 				// Render a file
 				function renderFile(file) {
@@ -460,7 +631,9 @@
 							);
 						}
 
-						const folder = await window.app_get_desktop_info();
+						const folder = await withScanProgress(
+							window.app_get_desktop_info(),
+						);
 
 						if (!isActive || currentRequest !== requestId) return;
 
@@ -480,8 +653,9 @@
 							window.setTimeout(async () => {
 								if (!isActive) return;
 								try {
-									const latest =
-										await window.app_get_desktop_info(true);
+									const latest = await withScanProgress(
+										window.app_get_desktop_info(true),
+									);
 									if (
 										isActive &&
 										latest &&
@@ -533,6 +707,9 @@
 					isActive = false;
 					requestId++;
 					isLoading = false;
+					scanRequestActive = false;
+					window.clearTimeout(progressHideTimer);
+					window.notifyDesktopTabOpened = undefined;
 				};
 
 				window.initFolderMonitor();

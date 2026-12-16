@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"InquiryExplorer/file"
@@ -211,8 +212,8 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 		return p == rootPath || strings.HasPrefix(p, rootPrefix)
 	}
 
-	var existingFolders []DBFolder
-	if err := tx.Find(&existingFolders).Error; err != nil {
+	existingFolders, err := findAllInBatches[DBFolder](tx, "path ASC, id ASC", nil)
+	if err != nil {
 		return fmt.Errorf("failed to load cached folders: %w", err)
 	}
 	foldersByPath := make(map[string]*DBFolder, len(existingFolders))
@@ -221,8 +222,8 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 	}
 
 	// Unscoped: soft-deleted files still occupy their unique path.
-	var existingFiles []DBFile
-	if err := tx.Unscoped().Find(&existingFiles).Error; err != nil {
+	existingFiles, err := findAllInBatches[DBFile](tx.Unscoped(), "path ASC, id ASC", nil)
+	if err != nil {
 		return fmt.Errorf("failed to load cached files: %w", err)
 	}
 	filesByPath := make(map[string]*DBFile, len(existingFiles))
@@ -230,8 +231,8 @@ func syncDesktopTree(tx *gorm.DB, root *file.FolderInfo) error {
 		filesByPath[existingFiles[i].Path] = &existingFiles[i]
 	}
 
-	var existingLinks []FileGroup
-	if err := tx.Find(&existingLinks).Error; err != nil {
+	existingLinks, err := findAllInBatches[FileGroup](tx, "id ASC", nil)
+	if err != nil {
 		return fmt.Errorf("failed to load cached folder links: %w", err)
 	}
 
@@ -406,15 +407,60 @@ func deleteByIDs(tx *gorm.DB, model interface{}, ids []uint) error {
 
 const databaseReadBatchSize = 750
 
+type DesktopReadProgress struct {
+	Loading   bool `json:"loading"`
+	Percent   int  `json:"percent"`
+	Retrieved int  `json:"retrieved"`
+	Total     int  `json:"total"`
+}
+
+var desktopReadProgressState struct {
+	sync.RWMutex
+	DesktopReadProgress
+}
+
+func GetDesktopReadProgress() DesktopReadProgress {
+	desktopReadProgressState.RLock()
+	defer desktopReadProgressState.RUnlock()
+	return desktopReadProgressState.DesktopReadProgress
+}
+
+func updateDesktopReadProgress(progress DesktopReadProgress) {
+	desktopReadProgressState.Lock()
+	desktopReadProgressState.DesktopReadProgress = progress
+	desktopReadProgressState.Unlock()
+}
+
 // findAllInBatches retrieves all rows in fixed-size batches.
-func findAllInBatches[T any](db *gorm.DB, order string) ([]T, error) {
+func findAllInBatches[T any](db *gorm.DB, order string, onBatch func(int)) ([]T, error) {
+	if db == nil {
+		return nil, fmt.Errorf("database is nil")
+	}
+
 	var all []T
+
+	// Create a clean GORM session to prevent query conditions
+	// from accumulating across batches.
+	query := db.Session(&gorm.Session{})
+
 	for offset := 0; ; offset += databaseReadBatchSize {
 		var batch []T
-		if err := db.Order(order).Limit(databaseReadBatchSize).Offset(offset).Find(&batch).Error; err != nil {
+
+		err := query.
+			Order(order).
+			Limit(databaseReadBatchSize).
+			Offset(offset).
+			Find(&batch).Error
+		if err != nil {
 			return nil, err
 		}
+
 		all = append(all, batch...)
+
+		if onBatch != nil {
+			onBatch(len(batch))
+		}
+
 		if len(batch) < databaseReadBatchSize {
 			return all, nil
 		}
@@ -423,7 +469,7 @@ func findAllInBatches[T any](db *gorm.DB, order string) ([]T, error) {
 
 // GetAllFiles retrieves all files in batches of 500.
 func GetAllFiles(db *gorm.DB) ([]DBFile, error) {
-	return findAllInBatches[DBFile](db, "path ASC")
+	return findAllInBatches[DBFile](db, "path ASC", nil)
 }
 
 // GetDesktopFiles retrieves the cached desktop tree.
@@ -432,7 +478,39 @@ func GetDesktopFiles(db *gorm.DB) (*file.FolderInfo, error) {
 		return nil, fmt.Errorf("database is nil")
 	}
 
-	folders, err := findAllInBatches[DBFolder](db, "path ASC")
+	var folderTotal, fileTotal int64
+	if err := db.Model(&DBFolder{}).Count(&folderTotal).Error; err != nil {
+		return nil, err
+	}
+	if err := db.Model(&DBFile{}).Count(&fileTotal).Error; err != nil {
+		return nil, err
+	}
+	total := int(folderTotal + fileTotal)
+	retrieved := 0
+	updateDesktopReadProgress(DesktopReadProgress{Loading: true, Total: total})
+	defer func() {
+		progress := GetDesktopReadProgress()
+		progress.Loading = false
+		if progress.Retrieved >= progress.Total {
+			progress.Percent = 100
+		}
+		updateDesktopReadProgress(progress)
+	}()
+	onBatch := func(count int) {
+		retrieved += count
+		percent := 100
+		if total > 0 {
+			percent = retrieved * 100 / total
+			if percent > 99 {
+				percent = 99
+			}
+		}
+		updateDesktopReadProgress(DesktopReadProgress{
+			Loading: true, Percent: percent, Retrieved: retrieved, Total: total,
+		})
+	}
+
+	folders, err := findAllInBatches[DBFolder](db, "path ASC", onBatch)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +518,7 @@ func GetDesktopFiles(db *gorm.DB) (*file.FolderInfo, error) {
 		return nil, nil
 	}
 
-	files, err := findAllInBatches[DBFile](db, "path ASC")
+	files, err := findAllInBatches[DBFile](db, "path ASC", onBatch)
 	if err != nil {
 		return nil, err
 	}

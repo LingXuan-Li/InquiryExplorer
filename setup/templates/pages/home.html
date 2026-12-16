@@ -122,6 +122,44 @@
 				margin-bottom: 16px;
 			}
 
+			.memory-grid {
+				display: grid;
+				grid-template-columns: repeat(3, minmax(0, 1fr));
+				gap: 12px;
+			}
+
+			.memory-stat {
+				padding: 16px;
+				border: 1px solid var(--border);
+				border-radius: var(--radius-sm);
+			}
+
+			.memory-stat .value {
+				font-size: 21px;
+			}
+
+			.memory-track {
+				height: 10px;
+				margin-top: 14px;
+				background: var(--border);
+				border-radius: 5px;
+				overflow: hidden;
+			}
+
+			.memory-fill {
+				width: 0;
+				height: 100%;
+				background: var(--primary);
+				border-radius: inherit;
+				transition: width 0.5s ease;
+			}
+
+			.memory-caption {
+				margin-top: 7px;
+				color: var(--muted);
+				font-size: 12px;
+			}
+
 			.insight {
 				min-height: 112px;
 				margin: 0;
@@ -268,6 +306,87 @@
 				font-variant-numeric: tabular-nums;
 			}
 
+			.explorer-overview {
+				display: grid;
+				grid-template-columns: 0.8fr 1.2fr;
+				gap: 22px;
+			}
+
+			.explorer-metrics {
+				display: grid;
+				grid-template-columns: repeat(3, minmax(0, 1fr));
+				gap: 10px;
+			}
+
+			.explorer-metric {
+				padding: 14px;
+				border: 1px solid var(--border);
+				border-radius: var(--radius-sm);
+			}
+
+			.explorer-metric .value {
+				font-size: 20px;
+			}
+
+			.explorer-path {
+				grid-column: 1 / -1;
+				color: var(--muted);
+				font-size: 12px;
+				overflow-wrap: anywhere;
+			}
+
+			.recent-list {
+				display: flex;
+				flex-direction: column;
+				gap: 8px;
+			}
+
+			.recent-file {
+				display: flex;
+				justify-content: space-between;
+				gap: 14px;
+				padding: 9px 0;
+				border-bottom: 1px solid var(--border);
+			}
+
+			.recent-file:last-child {
+				border-bottom: none;
+			}
+
+			.recent-file-name {
+				min-width: 0;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+
+			.recent-file-meta {
+				flex: none;
+				color: var(--muted);
+				font-size: 12px;
+				text-align: right;
+			}
+
+			.explorer-actions {
+				display: flex;
+				justify-content: flex-end;
+				margin-top: 14px;
+			}
+
+			.explorer-link {
+				padding: 8px 12px;
+				border: 1px solid var(--border);
+				border-radius: var(--radius-sm);
+				background: var(--surface);
+				color: var(--text);
+				font: inherit;
+				cursor: pointer;
+			}
+
+			.explorer-link:hover {
+				background: var(--hover);
+			}
+
 			@media (max-width: 1000px) {
 				.summary {
 					grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -275,6 +394,14 @@
 
 				.insight-grid {
 					grid-template-columns: repeat(2, minmax(0, 1fr));
+				}
+
+				.memory-grid {
+					grid-template-columns: repeat(2, minmax(0, 1fr));
+				}
+
+				.explorer-overview {
+					grid-template-columns: 1fr;
 				}
 			}
 
@@ -306,6 +433,10 @@
 				.insight-grid {
 					grid-template-columns: 1fr;
 					gap: 10px;
+				}
+
+				.memory-grid {
+					grid-template-columns: 1fr;
 				}
 
 				.usage-row {
@@ -389,6 +520,85 @@
 			</div>
 
 			<div class="card">
+				<h2>System memory</h2>
+				<div class="memory-grid">
+					<div class="memory-stat">
+						<div class="card-title">System memory in use</div>
+						<div class="value" id="systemMemoryUsed">--</div>
+						<div class="memory-caption" id="systemMemoryTotal">
+							of -- total
+						</div>
+					</div>
+					<div class="memory-stat">
+						<div class="card-title">Available memory</div>
+						<div class="value" id="systemMemoryAvailable">--</div>
+						<div class="memory-caption">
+							Available to the system
+						</div>
+					</div>
+					<div class="memory-stat">
+						<div class="card-title">Inquiry Explorer</div>
+						<div class="value" id="appMemory">--</div>
+						<div class="memory-caption">
+							App resident memory (RSS)
+						</div>
+					</div>
+				</div>
+				<div
+					class="memory-track"
+					role="progressbar"
+					aria-label="System memory usage"
+					aria-valuemin="0"
+					aria-valuemax="100"
+					aria-valuenow="0"
+					id="memoryProgress"
+				>
+					<div class="memory-fill" id="memoryFill"></div>
+				</div>
+				<div class="memory-caption" id="memoryPercent">
+					System memory usage: --
+				</div>
+			</div>
+
+			<div class="card">
+				<h2>Desktop explorer</h2>
+				<div class="explorer-overview">
+					<div class="explorer-metrics">
+						<div class="explorer-metric">
+							<div class="card-title">Folders</div>
+							<div class="value" id="desktopFolderCount">--</div>
+						</div>
+						<div class="explorer-metric">
+							<div class="card-title">Files</div>
+							<div class="value" id="desktopFileCount">--</div>
+						</div>
+						<div class="explorer-metric">
+							<div class="card-title">Total size</div>
+							<div class="value" id="desktopTotalSize">--</div>
+						</div>
+						<div class="explorer-path" id="desktopRootPath"></div>
+					</div>
+					<div>
+						<div class="card-title">Recently modified</div>
+						<div id="desktopRecentFiles" class="recent-list">
+							<div class="empty">
+								Loading desktop information...
+							</div>
+						</div>
+					</div>
+				</div>
+				<div class="explorer-actions">
+					<button
+						class="explorer-link"
+						id="openExplorer"
+						type="button"
+					>
+						Open explorer →
+					</button>
+				</div>
+			</div>
+
+			<div class="card">
 				<h2>Usage by drive</h2>
 				<div id="usageList" class="usage-list"></div>
 			</div>
@@ -436,7 +646,11 @@
 				function getColor(percent) {
 					if (percent >= 90) return "#d64545";
 					if (percent >= 75) return "#d98a0b";
-					return "#1c85ba";
+					return (
+						getComputedStyle(document.documentElement)
+							.getPropertyValue("--primary")
+							.trim() || "#1c85ba"
+					);
 				}
 
 				function getLevel(percent) {
@@ -801,6 +1015,131 @@
 					isActive = true;
 					getStorageInfo();
 				};
+
+				async function getDesktopOverview() {
+					const list = document.getElementById("desktopRecentFiles");
+					try {
+						if (typeof window.app_get_desktop_info !== "function") {
+							throw new Error(
+								"Desktop explorer API was not found",
+							);
+						}
+						const root = await window.app_get_desktop_info();
+						if (!isActive || !root) return;
+						const summary = { folders: 0, files: [], bytes: 0 };
+						const walk = (folder) => {
+							summary.folders++;
+							(folder.files || []).forEach((item) => {
+								summary.files.push(item);
+								summary.bytes += Number(item.size) || 0;
+							});
+							(folder.folders || []).forEach(walk);
+						};
+						walk(root);
+						document.getElementById(
+							"desktopFolderCount",
+						).textContent = summary.folders.toLocaleString("ja-JP");
+						document.getElementById(
+							"desktopFileCount",
+						).textContent =
+							summary.files.length.toLocaleString("ja-JP");
+						document.getElementById(
+							"desktopTotalSize",
+						).textContent = formatBytes(summary.bytes);
+						document.getElementById("desktopRootPath").textContent =
+							root.path || "";
+						const recent = summary.files
+							.filter((item) => item.modTime)
+							.sort((a, b) =>
+								String(b.modTime).localeCompare(
+									String(a.modTime),
+								),
+							)
+							.slice(0, 5);
+						list.replaceChildren();
+						if (!recent.length) {
+							const empty = document.createElement("div");
+							empty.className = "empty";
+							empty.textContent = "No desktop files found.";
+							list.appendChild(empty);
+						}
+						recent.forEach((item) => {
+							const row = document.createElement("div");
+							row.className = "recent-file";
+							const name = document.createElement("div");
+							name.className = "recent-file-name";
+							name.textContent =
+								"📄 " + (item.name || "Unnamed file");
+							name.title = item.path || item.name || "";
+							const meta = document.createElement("div");
+							meta.className = "recent-file-meta";
+							meta.textContent =
+								(item.modTime || "") +
+								" · " +
+								formatBytes(item.size);
+							row.append(name, meta);
+							list.appendChild(row);
+						});
+					} catch (error) {
+						console.error("Desktop overview error:", error);
+						if (list) {
+							list.replaceChildren();
+							const message = document.createElement("div");
+							message.className = "empty";
+							message.textContent =
+								"Desktop explorer information is unavailable.";
+							list.appendChild(message);
+						}
+					}
+				}
+
+				async function getMemoryInfo() {
+					try {
+						if (typeof window.app_get_memory_info !== "function") {
+							throw new Error(
+								"Memory information API was not found",
+							);
+						}
+						const memory = await window.app_get_memory_info();
+						if (!isActive || !memory) return;
+						document.getElementById(
+							"systemMemoryUsed",
+						).textContent = formatBytes(memory.used);
+						document.getElementById(
+							"systemMemoryTotal",
+						).textContent =
+							"of " + formatBytes(memory.total) + " total";
+						document.getElementById(
+							"systemMemoryAvailable",
+						).textContent = formatBytes(memory.available);
+						document.getElementById("appMemory").textContent =
+							formatBytes(memory.process_rss);
+						const percent = Math.max(
+							0,
+							Math.min(100, Number(memory.used_percent) || 0),
+						);
+						document.getElementById("memoryFill").style.width =
+							percent + "%";
+						document
+							.getElementById("memoryProgress")
+							.setAttribute("aria-valuenow", percent.toFixed(1));
+						document.getElementById("memoryPercent").textContent =
+							"System memory usage: " + percent.toFixed(1) + "%";
+					} catch (error) {
+						console.error("Memory information error:", error);
+						document.getElementById("memoryPercent").textContent =
+							"Memory information is unavailable.";
+					}
+				}
+
+				document
+					.getElementById("openExplorer")
+					.addEventListener("click", () => {
+						document.querySelector('[data-page="pc"]')?.click();
+					});
+
+				getDesktopOverview();
+				getMemoryInfo();
 
 				window.destroyStorageMonitor = function () {
 					isActive = false;

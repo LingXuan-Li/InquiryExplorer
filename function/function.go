@@ -3,6 +3,10 @@ package function
 import (
 	"context"
 	"errors"
+	"log"
+	"os"
+	"os/exec"
+	"time"
 
 	"InquiryExplorer/account"
 	"InquiryExplorer/auth"
@@ -27,6 +31,34 @@ func (a *App) GetStorageInfo() ([]scan.StorageInfo, error) {
 	}
 
 	return storage, nil
+}
+
+func (a *App) GetMemoryInfo() (scan.MemoryInfo, error) {
+	return scan.GetMemoryInfo()
+}
+
+// Restart relaunches the current executable after the bridge call has returned.
+func (a *App) Restart() error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	args := append([]string(nil), os.Args[1:]...)
+
+	time.AfterFunc(time.Second, func() {
+		cmd := exec.Command(executable, args...)
+		cmd.Dir = workingDirectory
+		if err := cmd.Start(); err != nil {
+			log.Printf("failed to restart application: %v", err)
+			return
+		}
+		os.Exit(0)
+	})
+	return nil
 }
 
 // StoreFileBinary reads a file and stores its DEFLATE-compressed contents in SQLite.
@@ -71,6 +103,34 @@ func (a *App) GetDesktopInfo(forceRefresh ...bool) (*file.FolderInfo, error) {
 	}
 
 	return folder, nil
+}
+
+type DesktopProgress struct {
+	Loading   bool   `json:"loading"`
+	Percent   int    `json:"percent"`
+	Scanned   int    `json:"scanned"`
+	Total     int    `json:"total"`
+	Retrieved int    `json:"retrieved"`
+	Phase     string `json:"phase"`
+}
+
+func (a *App) GetDesktopScanProgress() DesktopProgress {
+	read := database.GetDesktopReadProgress()
+	if read.Loading {
+		return DesktopProgress{
+			Loading: true, Percent: read.Percent, Retrieved: read.Retrieved,
+			Total: read.Total, Phase: "records",
+		}
+	}
+
+	scan := file.GetDesktopScanProgress()
+	if scan.Loading {
+		return DesktopProgress{
+			Loading: true, Percent: scan.Percent, Scanned: scan.Scanned,
+			Total: scan.Total, Phase: "files",
+		}
+	}
+	return DesktopProgress{}
 }
 
 // RegisterGoogleAccount starts Google OAuth authentication.

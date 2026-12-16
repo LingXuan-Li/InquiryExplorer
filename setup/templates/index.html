@@ -8,8 +8,12 @@
 
 		<style>
 			:root {
+				--app-font:
+					-apple-system, BlinkMacSystemFont, "Segoe UI",
+					"Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif;
 				--primary: #1c85ba;
 				--primary-dark: #156a94;
+				--on-primary: #ffffff;
 				--sidebar: #15668e;
 				--bg: #f4f6f8;
 				--surface: #ffffff;
@@ -37,14 +41,36 @@
 			}
 
 			body {
-				font-family:
-					-apple-system, BlinkMacSystemFont, "Segoe UI",
-					"Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif;
+				font-family: var(--app-font);
 				font-size: 14px;
 				line-height: 1.6;
 				background: var(--bg);
 				color: var(--text);
 				-webkit-font-smoothing: antialiased;
+			}
+
+			body[data-cursor="pointer"],
+			body[data-cursor="pointer"] *,
+			body[data-cursor="crosshair"],
+			body[data-cursor="crosshair"] *,
+			body[data-cursor="cell"],
+			body[data-cursor="cell"] *,
+			body[data-cursor="help"],
+			body[data-cursor="help"] * {
+				cursor: var(--app-cursor-shape) !important;
+			}
+
+			body[data-cursor="pointer"] {
+				--app-cursor-shape: pointer;
+			}
+			body[data-cursor="crosshair"] {
+				--app-cursor-shape: crosshair;
+			}
+			body[data-cursor="cell"] {
+				--app-cursor-shape: cell;
+			}
+			body[data-cursor="help"] {
+				--app-cursor-shape: help;
 			}
 
 			/* Sidebar */
@@ -601,6 +627,122 @@
     `;
 				}
 			}
+
+			const appearanceDefaults = {
+				font: "system",
+				accent: "#1c85ba",
+				cursor: "default",
+			};
+			const googleFontOptions = {
+				Inter: '"Inter", sans-serif',
+				Roboto: '"Roboto", sans-serif',
+				"Noto Sans JP": '"Noto Sans JP", sans-serif',
+				"M PLUS 1p": '"M PLUS 1p", sans-serif',
+				Lato: '"Lato", sans-serif',
+				"Mozilla Headline": '"Mozilla Headline", sans-serif',
+				"JetBrains Mono": '"JetBrains Mono", monospace',
+			};
+
+			function loadAppearanceSettings() {
+				try {
+					const saved = JSON.parse(
+						localStorage.getItem("inquiryExplorer.appearance") ||
+							"{}",
+					);
+					return {
+						font: Object.hasOwn(googleFontOptions, saved.font)
+							? saved.font
+							: appearanceDefaults.font,
+						accent: /^#[0-9a-f]{6}$/i.test(saved.accent || "")
+							? saved.accent
+							: appearanceDefaults.accent,
+						cursor: [
+							"default",
+							"pointer",
+							"crosshair",
+							"cell",
+							"help",
+						].includes(saved.cursor)
+							? saved.cursor
+							: appearanceDefaults.cursor,
+					};
+				} catch {
+					return { ...appearanceDefaults };
+				}
+			}
+
+			function applyAppearanceSettings(settings) {
+				const root = document.documentElement;
+				const hex = settings.accent.slice(1);
+				const channels = [0, 2, 4].map((index) =>
+					parseInt(hex.slice(index, index + 2), 16),
+				);
+				const dark = channels
+					.map((value) =>
+						Math.round(value * 0.78)
+							.toString(16)
+							.padStart(2, "0"),
+					)
+					.join("");
+				root.style.setProperty("--primary", settings.accent);
+				root.style.setProperty("--primary-dark", "#" + dark);
+				const sidebarShade = channels
+					.map((value) =>
+						Math.round(value * 0.42)
+							.toString(16)
+							.padStart(2, "0"),
+					)
+					.join("");
+				root.style.setProperty("--sidebar", "#" + sidebarShade);
+				const luminance =
+					channels.reduce((sum, value) => {
+						const channel = value / 255;
+						return (
+							sum +
+							(channel <= 0.04045
+								? channel / 12.92
+								: ((channel + 0.055) / 1.055) ** 2.4)
+						);
+					}, 0) / 3;
+				root.style.setProperty(
+					"--on-primary",
+					luminance > 0.45 ? "#17222d" : "#ffffff",
+				);
+				root.style.setProperty(
+					"--app-font",
+					googleFontOptions[settings.font] ||
+						"-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+				);
+				document.body.dataset.cursor = settings.cursor;
+
+				let fontLink = document.getElementById(
+					"google-font-stylesheet",
+				);
+				if (settings.font === "system") {
+					fontLink?.remove();
+				} else {
+					if (!fontLink) {
+						fontLink = document.createElement("link");
+						fontLink.id = "google-font-stylesheet";
+						fontLink.rel = "stylesheet";
+						document.head.appendChild(fontLink);
+					}
+					fontLink.href =
+						"https://fonts.googleapis.com/css2?family=" +
+						encodeURIComponent(settings.font).replace(/%20/g, "+") +
+						":wght@400;500;600;700&display=swap";
+				}
+			}
+
+			function saveAppearanceSettings(settings) {
+				localStorage.setItem(
+					"inquiryExplorer.appearance",
+					JSON.stringify(settings),
+				);
+				applyAppearanceSettings(settings);
+			}
+
+			applyAppearanceSettings(loadAppearanceSettings());
 
 			// ========================================
 			// Handle sidebar clicks.

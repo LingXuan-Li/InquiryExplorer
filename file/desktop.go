@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 type FolderInfo struct {
@@ -26,6 +27,30 @@ type FileInfo struct {
 	ModTime      string `json:"modTime"`
 }
 
+type DesktopScanProgress struct {
+	Loading bool `json:"loading"`
+	Percent int  `json:"percent"`
+	Scanned int  `json:"scanned"`
+	Total   int  `json:"total"`
+}
+
+var desktopProgress struct {
+	sync.RWMutex
+	DesktopScanProgress
+}
+
+func GetDesktopScanProgress() DesktopScanProgress {
+	desktopProgress.RLock()
+	defer desktopProgress.RUnlock()
+	return desktopProgress.DesktopScanProgress
+}
+
+func updateDesktopScanProgress(progress DesktopScanProgress) {
+	desktopProgress.Lock()
+	desktopProgress.DesktopScanProgress = progress
+	desktopProgress.Unlock()
+}
+
 func GetDesktopInfo() (*FolderInfo, error) {
 	desktopPath, err := os.UserHomeDir()
 	if err != nil {
@@ -34,15 +59,60 @@ func GetDesktopInfo() (*FolderInfo, error) {
 
 	desktopPath = filepath.Join(desktopPath, "Desktop")
 
-	folderInfo, err := SearchFolder(desktopPath)
+	total, err := countDesktopEntries(desktopPath)
 	if err != nil {
 		return nil, err
 	}
+	updateDesktopScanProgress(DesktopScanProgress{Loading: true, Total: total})
+
+	scanned := 0
+	folderInfo, err := searchFolder(desktopPath, func() {
+		scanned++
+		percent := 100
+		if total > 0 {
+			percent = scanned * 100 / total
+			if percent > 99 {
+				percent = 99
+			}
+		}
+		updateDesktopScanProgress(DesktopScanProgress{
+			Loading: true,
+			Percent: percent,
+			Scanned: scanned,
+			Total:   total,
+		})
+	})
+	if err != nil {
+		updateDesktopScanProgress(DesktopScanProgress{})
+		return nil, err
+	}
+	updateDesktopScanProgress(DesktopScanProgress{Percent: 100, Scanned: scanned, Total: total})
 
 	return folderInfo, nil
 }
 
 func SearchFolder(path string) (*FolderInfo, error) {
+	return searchFolder(path, nil)
+}
+
+func countDesktopEntries(path string) (int, error) {
+	count := 0
+	err := filepath.WalkDir(path, func(entryPath string, entry os.DirEntry, err error) error {
+		if err != nil {
+			if entryPath == path {
+				return err
+			}
+			return nil
+		}
+		if entryPath != path {
+			count++
+		}
+		return nil
+	})
+	return count, err
+}
+
+func searchFolder(path string, onEntry func()) (*FolderInfo, error) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -71,10 +141,13 @@ func SearchFolder(path string) (*FolderInfo, error) {
 	}
 
 	for _, entry := range entries {
+		if onEntry != nil {
+			onEntry()
+		}
 		entryPath := filepath.Join(absPath, entry.Name())
 
 		if entry.IsDir() {
-			subFolder, err := SearchFolder(entryPath)
+			subFolder, err := searchFolder(entryPath, onEntry)
 			if err != nil {
 				continue
 			}
