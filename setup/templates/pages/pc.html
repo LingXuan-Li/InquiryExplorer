@@ -350,7 +350,7 @@
 				}
 
 				// Render a folder (recursive processing)
-				function renderFolder(folder) {
+				function renderFolder(folder, expandedPaths = new Set()) {
 					const container = document.createElement("div");
 					container.className = "folder";
 
@@ -368,15 +368,21 @@
 					title.append(icon, name);
 					title.tabIndex = 0;
 					title.setAttribute("role", "button");
-					title.setAttribute("aria-expanded", "false");
+					const folderPath = folder.path || folder.name || "";
+					title.dataset.folderPath = folderPath;
+					let expanded = expandedPaths.has(folderPath);
+					title.setAttribute("aria-expanded", String(expanded));
 
 					const children = document.createElement("div");
 					children.className = "folder-children";
-					children.style.display = "none";
+					children.style.display = expanded ? "block" : "none";
+					icon.textContent = expanded ? "📂" : "📁";
 
 					// Child folders
 					(folder.folders || []).forEach((subFolder) => {
-						children.appendChild(renderFolder(subFolder));
+						children.appendChild(
+							renderFolder(subFolder, expandedPaths),
+						);
 					});
 
 					// Files
@@ -385,8 +391,6 @@
 					});
 
 					// Expand/collapse handling
-					let expanded = false;
-
 					const toggle = () => {
 						expanded = !expanded;
 						children.style.display = expanded ? "block" : "none";
@@ -411,6 +415,15 @@
 				function updateFolderTree(data) {
 					const container = document.getElementById("file-tree");
 					if (!container) return;
+					const expandedPaths = new Set(
+						Array.from(
+							container.querySelectorAll(
+								'.folder-title[aria-expanded="true"]',
+							),
+						)
+							.map((title) => title.dataset.folderPath)
+							.filter(Boolean),
+					);
 
 					container.replaceChildren();
 
@@ -430,7 +443,7 @@
 					});
 
 					container.appendChild(header);
-					container.appendChild(renderFolder(data));
+					container.appendChild(renderFolder(data, expandedPaths));
 				}
 
 				// Retrieve folder information from the Go API

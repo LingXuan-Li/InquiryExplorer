@@ -1,0 +1,26 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Go: Test",
+			"type": "shell",
+			"command": "go test ./...",
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
+			"label": "Prettier: Format",
+			"type": "shell",
+			"command": "npm run prettier:format",
+			"group": "build",
+			"problemMatcher": []
+		},
+		{
+			"label": "Go: Run",
+			"type": "shell",
+			"command": "go run .",
+			"group": "build",
+			"problemMatcher": []
+		}
+	]
+}

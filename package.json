@@ -1,5 +1,8 @@
 {
 	"devDependencies": {
 		"prettier": "3.10.1"
+	},
+	"scripts": {
+		"prettier:format": "prettier --write ."
 	}
 }

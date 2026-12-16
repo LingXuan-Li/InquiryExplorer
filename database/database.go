@@ -404,16 +404,26 @@ func deleteByIDs(tx *gorm.DB, model interface{}, ids []uint) error {
 	return nil
 }
 
-// GetAllFiles retrieves all files.
-func GetAllFiles(db *gorm.DB) ([]DBFile, error) {
-	var files []DBFile
+const databaseReadBatchSize = 750
 
-	err := db.Order("path ASC").Find(&files).Error
-	if err != nil {
-		return nil, err
+// findAllInBatches retrieves all rows in fixed-size batches.
+func findAllInBatches[T any](db *gorm.DB, order string) ([]T, error) {
+	var all []T
+	for offset := 0; ; offset += databaseReadBatchSize {
+		var batch []T
+		if err := db.Order(order).Limit(databaseReadBatchSize).Offset(offset).Find(&batch).Error; err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < databaseReadBatchSize {
+			return all, nil
+		}
 	}
+}
 
-	return files, nil
+// GetAllFiles retrieves all files in batches of 500.
+func GetAllFiles(db *gorm.DB) ([]DBFile, error) {
+	return findAllInBatches[DBFile](db, "path ASC")
 }
 
 // GetDesktopFiles retrieves the cached desktop tree.
@@ -422,16 +432,16 @@ func GetDesktopFiles(db *gorm.DB) (*file.FolderInfo, error) {
 		return nil, fmt.Errorf("database is nil")
 	}
 
-	var folders []DBFolder
-	if err := db.Order("path ASC").Find(&folders).Error; err != nil {
+	folders, err := findAllInBatches[DBFolder](db, "path ASC")
+	if err != nil {
 		return nil, err
 	}
 	if len(folders) == 0 {
 		return nil, nil
 	}
 
-	var files []DBFile
-	if err := db.Order("path ASC").Find(&files).Error; err != nil {
+	files, err := findAllInBatches[DBFile](db, "path ASC")
+	if err != nil {
 		return nil, err
 	}
 
